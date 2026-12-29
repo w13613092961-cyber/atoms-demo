@@ -10,6 +10,7 @@ import {
 
 export const RUNNING_LEASE_SECONDS = 120;
 export const VALIDATING_LEASE_SECONDS = 60;
+export const RACE_VALIDATING_LEASE_SECONDS = 300; // 5 min for interactive A/B comparison
 
 export class RunConflictError extends Error {
   constructor(
@@ -22,8 +23,15 @@ export class RunConflictError extends Error {
   }
 }
 
-export interface StoredCandidatePayload {
+export interface StoredRaceVariant {
+  label: string;
+  hash: string;
   artifact: GeneratedAppArtifact;
+}
+
+export interface StoredCandidatePayload {
+  artifact?: GeneratedAppArtifact;
+  raceVariants?: Partial<Record<"A" | "B", StoredRaceVariant>>;
   plan?: PlannerOutput | null;
 }
 
@@ -54,6 +62,7 @@ export async function startGenerationRun(params: {
   projectId: string;
   sessionId: string;
   prompt: string;
+  metadata?: Record<string, unknown>;
 }) {
   const db = await getDb();
 
@@ -71,12 +80,14 @@ export async function startGenerationRun(params: {
           title: string;
           current_version_id: string | null;
         }>)
-      : ((projRes as unknown as { rows?: Array<{
-          id: string;
-          owner_session_id: string;
-          title: string;
-          current_version_id: string | null;
-        }> }).rows ?? []);
+      : ((projRes as unknown as {
+          rows?: Array<{
+            id: string;
+            owner_session_id: string;
+            title: string;
+            current_version_id: string | null;
+          }>;
+        }).rows ?? []);
 
     const project = projRows[0];
     if (!project || project.owner_session_id !== params.sessionId) {
@@ -101,11 +112,16 @@ export async function startGenerationRun(params: {
       .limit(1);
 
     if (activeRuns.length > 0) {
-      throw new RunConflictError(409, "ACTIVE_RUN_EXISTS", "当前项目已有进行中的生成任务，请等待完成或先取消。", {
-        activeRunId: activeRuns[0].id,
-        activeStatus: activeRuns[0].status,
-        leaseExpiresAt: activeRuns[0].leaseExpiresAt.toISOString(),
-      });
+      throw new RunConflictError(
+        409,
+        "ACTIVE_RUN_EXISTS",
+        "当前项目已有进行中的生成任务，请等待完成或先取消。",
+        {
+          activeRunId: activeRuns[0].id,
+          activeStatus: activeRuns[0].status,
+          leaseExpiresAt: activeRuns[0].leaseExpiresAt.toISOString(),
+        }
+      );
     }
 
     let baseVersion: schema.ProjectVersionRow | null = null;
@@ -140,6 +156,7 @@ export async function startGenerationRun(params: {
       projectId: params.projectId,
       role: "user",
       content: params.prompt,
+      metadata: params.metadata ?? null,
       runId: run.id,
     });
 
@@ -209,6 +226,57 @@ export async function transitionRunToValidating(params: {
   };
 }
 
+export async function transitionRunToRaceValidating(params: {
+  runId: string;
+  projectId: string;
+  variants: Partial<Record<"A" | "B", StoredRaceVariant>>;
+  plan?: PlannerOutput | null;
+}): Promise<{ ok: boolean; candidateRevision?: number; combinedHash?: string }> {
+  const db = await getDb();
+  const combinedHash = computeCandidateHash(
+    params.variants.A?.hash ?? "",
+    params.variants.B?.hash ?? ""
+  );
+  const leaseExpiresAt = new Date(Date.now() + RACE_VALIDATING_LEASE_SECONDS * 1000);
+  const payload: StoredCandidatePayload = {
+    raceVariants: params.variants,
+    plan: params.plan ?? null,
+  };
+
+  const now = new Date();
+  const updated = await db
+    .update(schema.generationRuns)
+    .set({
+      status: "validating",
+      candidateRevision: sql`${schema.generationRuns.candidateRevision} + 1`,
+      candidateHash: combinedHash,
+      candidateJson: payload,
+      leaseExpiresAt,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(schema.generationRuns.id, params.runId),
+        eq(schema.generationRuns.projectId, params.projectId),
+        eq(schema.generationRuns.status, "running"),
+        gt(schema.generationRuns.leaseExpiresAt, now)
+      )
+    )
+    .returning({
+      candidateRevision: schema.generationRuns.candidateRevision,
+    });
+
+  if (updated.length === 0) {
+    return { ok: false };
+  }
+
+  return {
+    ok: true,
+    candidateRevision: updated[0].candidateRevision,
+    combinedHash,
+  };
+}
+
 export async function markRunFailed(params: {
   runId: string;
   projectId: string;
@@ -256,11 +324,11 @@ export async function commitRunVersion(params: {
   runId: string;
   candidateRevision: number;
   candidateHash: string;
+  raceChoice?: "A" | "B";
 }) {
   const db = await getDb();
 
   return db.transaction(async (tx) => {
-    // Consistent lock order: projects -> generation_runs
     const projRes = await tx.execute(sql`
       SELECT id, owner_session_id, title, current_version_id
       FROM projects
@@ -274,12 +342,14 @@ export async function commitRunVersion(params: {
           title: string;
           current_version_id: string | null;
         }>)
-      : ((projRes as unknown as { rows?: Array<{
-          id: string;
-          owner_session_id: string;
-          title: string;
-          current_version_id: string | null;
-        }> }).rows ?? []);
+      : ((projRes as unknown as {
+          rows?: Array<{
+            id: string;
+            owner_session_id: string;
+            title: string;
+            current_version_id: string | null;
+          }>;
+        }).rows ?? []);
 
     const project = projRows[0];
     if (!project || project.owner_session_id !== params.sessionId) {
@@ -305,28 +375,37 @@ export async function commitRunVersion(params: {
           result_version_id: string | null;
           lease_expires_at: Date | string;
         }>)
-      : ((runRes as unknown as { rows?: Array<{
-          id: string;
-          project_id: string;
-          base_version_id: string | null;
-          status: string;
-          candidate_revision: number;
-          candidate_hash: string | null;
-          candidate_json: StoredCandidatePayload | null;
-          result_version_id: string | null;
-          lease_expires_at: Date | string;
-        }> }).rows ?? []);
+      : ((runRes as unknown as {
+          rows?: Array<{
+            id: string;
+            project_id: string;
+            base_version_id: string | null;
+            status: string;
+            candidate_revision: number;
+            candidate_hash: string | null;
+            candidate_json: StoredCandidatePayload | null;
+            result_version_id: string | null;
+            lease_expires_at: Date | string;
+          }>;
+        }).rows ?? []);
 
     const run = runRows[0];
     if (!run) {
       throw new RunConflictError(404, "RUN_NOT_FOUND", "生成任务不存在。");
     }
 
+    const isRace = Boolean(params.raceChoice && run.candidate_json?.raceVariants);
+    const chosenRaceVariant = isRace
+      ? run.candidate_json?.raceVariants?.[params.raceChoice!]
+      : undefined;
+
+    const expectedHash = isRace ? chosenRaceVariant?.hash : run.candidate_hash;
+
     // Idempotent retry check
     if (
       run.status === "committed" &&
       run.candidate_revision === params.candidateRevision &&
-      run.candidate_hash === params.candidateHash &&
+      expectedHash === params.candidateHash &&
       run.result_version_id
     ) {
       const [existingVersion] = await tx
@@ -364,7 +443,8 @@ export async function commitRunVersion(params: {
 
     if (
       run.candidate_revision !== params.candidateRevision ||
-      run.candidate_hash !== params.candidateHash
+      !expectedHash ||
+      expectedHash !== params.candidateHash
     ) {
       throw new RunConflictError(
         409,
@@ -382,7 +462,8 @@ export async function commitRunVersion(params: {
       );
     }
 
-    const parsedCandidate = GeneratedAppArtifactSchema.safeParse(run.candidate_json?.artifact);
+    const rawArtifact = isRace ? chosenRaceVariant?.artifact : run.candidate_json?.artifact;
+    const parsedCandidate = GeneratedAppArtifactSchema.safeParse(rawArtifact);
     if (!parsedCandidate.success) {
       throw new RunConflictError(400, "INVALID_CANDIDATE", "数据库中的候选产物无效。");
     }
@@ -397,6 +478,9 @@ export async function commitRunVersion(params: {
 
     const nextVersionNum = (latestVer[0]?.versionNum ?? 0) + 1;
     const now = new Date();
+    const summaryText = isRace
+      ? `[Race 胜出 · ${chosenRaceVariant?.label}] ${artifact.summary}`
+      : artifact.summary;
 
     const [createdVersion] = await tx
       .insert(schema.projectVersions)
@@ -405,7 +489,7 @@ export async function commitRunVersion(params: {
         parentVersionId: run.base_version_id,
         sourceRunId: run.id,
         versionNum: nextVersionNum,
-        summary: artifact.summary,
+        summary: summaryText,
         planJson: run.candidate_json?.plan ?? null,
         storageKeys: artifact.storageKeys,
         sourceCode: artifact.code,
@@ -441,13 +525,14 @@ export async function commitRunVersion(params: {
     await tx.insert(schema.messages).values({
       projectId: params.projectId,
       role: "assistant",
-      agentName: "builder",
-      content: artifact.summary,
+      agentName: "alex",
+      content: summaryText,
       metadata: {
         versionId: createdVersion.id,
         versionNum: createdVersion.versionNum,
         plan: run.candidate_json?.plan ?? null,
         storageKeys: artifact.storageKeys,
+        raceChoice: params.raceChoice ?? null,
       },
       runId: run.id,
     });
@@ -483,7 +568,6 @@ export async function claimRepairRun(params: {
     const now = new Date();
     const newLease = new Date(Date.now() + RUNNING_LEASE_SECONDS * 1000);
 
-    // Atomic 0 -> 1 repair budget claim
     const claimed = await tx
       .update(schema.generationRuns)
       .set({
@@ -605,8 +689,18 @@ export async function restoreProjectVersion(params: {
       FOR UPDATE
     `);
     const projRows = Array.isArray(projRes)
-      ? (projRes as unknown as Array<{ id: string; owner_session_id: string; current_version_id: string | null }>)
-      : ((projRes as unknown as { rows?: Array<{ id: string; owner_session_id: string; current_version_id: string | null }> }).rows ?? []);
+      ? (projRes as unknown as Array<{
+          id: string;
+          owner_session_id: string;
+          current_version_id: string | null;
+        }>)
+      : ((projRes as unknown as {
+          rows?: Array<{
+            id: string;
+            owner_session_id: string;
+            current_version_id: string | null;
+          }>;
+        }).rows ?? []);
 
     const project = projRows[0];
     if (!project || project.owner_session_id !== params.sessionId) {

@@ -8,6 +8,7 @@ export const dynamic = "force-dynamic";
 const CommitSchema = z.object({
   candidateRevision: z.number().int().positive(),
   candidateHash: z.string().min(16).max(128),
+  raceChoice: z.enum(["A", "B"]).optional(),
 });
 
 export async function POST(
@@ -46,6 +47,7 @@ export async function POST(
       runId,
       candidateRevision: parsed.data.candidateRevision,
       candidateHash: parsed.data.candidateHash,
+      raceChoice: parsed.data.raceChoice,
     });
     return jsonNoStore({
       ok: true,

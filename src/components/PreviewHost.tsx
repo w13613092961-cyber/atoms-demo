@@ -9,6 +9,13 @@ import {
 
 const DELETED_SENTINEL = Symbol("ATOMS_OVERLAY_DELETED");
 
+export interface SelectedElementInfo {
+  tagName: string;
+  text?: string;
+  className?: string;
+  id?: string;
+}
+
 export interface RuntimeErrorPayload {
   errorCode: string;
   phase: string;
@@ -28,6 +35,8 @@ export interface PreviewHostProps {
   viewport?: "desktop" | "mobile";
   reloadNonce?: number;
   hidden?: boolean;
+  selectMode?: boolean;
+  onElementSelected?: (el: SelectedElementInfo) => void;
   onReady?: (info: { candidateRevision: number; candidateHash: string }) => void;
   onError?: (err: RuntimeErrorPayload) => void;
   onShareRevoked?: () => void;
@@ -50,11 +59,14 @@ export function PreviewHost({
   viewport = "desktop",
   reloadNonce = 0,
   hidden = false,
+  selectMode = false,
+  onElementSelected,
   onReady,
   onError,
   onShareRevoked,
 }: PreviewHostProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const portRef = useRef<MessagePort | null>(null);
   const [srcdoc, setSrcdoc] = useState<string>("");
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -63,9 +75,23 @@ export function PreviewHost({
   const onReadyRef = useRef(onReady);
   const onErrorRef = useRef(onError);
   const onShareRevokedRef = useRef(onShareRevoked);
+  const onElementSelectedRef = useRef(onElementSelected);
+  const selectModeRef = useRef(selectMode);
   onReadyRef.current = onReady;
   onErrorRef.current = onError;
   onShareRevokedRef.current = onShareRevoked;
+  onElementSelectedRef.current = onElementSelected;
+  selectModeRef.current = selectMode;
+
+  useEffect(() => {
+    if (portRef.current && status === "ready") {
+      try {
+        portRef.current.postMessage({ type: "SET_SELECT_MODE", enabled: selectMode });
+      } catch {
+        // port closed
+      }
+    }
+  }, [selectMode, status]);
 
   useEffect(() => {
     let cancelled = false;
@@ -74,14 +100,16 @@ export function PreviewHost({
     let readyReported = false;
     const instanceId = `inst_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
-    // Preflight memory overlay: isolates candidate writes from PostgreSQL until commit succeeds.
     const overlay = new Map<string, unknown>();
 
     setStatus("loading");
     setErrorMsg(null);
     setSrcdoc("");
 
-    async function handleDbMessage(port: MessagePort, msg: { type: string; requestId: string; key: string; value?: unknown }) {
+    async function handleDbMessage(
+      port: MessagePort,
+      msg: { type: string; requestId: string; key: string; value?: unknown }
+    ) {
       const reply = (ok: boolean, value?: unknown, error?: string) => {
         try {
           port.postMessage({ type: "DB_RES", requestId: msg.requestId, ok, value, error });
@@ -122,7 +150,6 @@ export function PreviewHost({
           }
         }
 
-        // Live mode: call explicit resource-scoped API
         if (msg.type === "DB_GET") {
           const res = await fetch(url, { cache: "no-store" });
           if (res.status === 410) {
@@ -190,6 +217,7 @@ export function PreviewHost({
 
       const channel = new MessageChannel();
       activePort = channel.port1;
+      portRef.current = activePort;
       activePort.onmessage = (portEv: MessageEvent) => {
         if (cancelled) return;
         const pmsg = portEv.data as Record<string, unknown> | null;
@@ -215,6 +243,9 @@ export function PreviewHost({
             initTimer = null;
           }
           setStatus("ready");
+          if (selectModeRef.current) {
+            activePort?.postMessage({ type: "SET_SELECT_MODE", enabled: true });
+          }
           onReadyRef.current?.({
             candidateRevision: Number(pmsg.candidateRevision ?? candidateRevision),
             candidateHash: String(pmsg.candidateHash ?? candidateHash),
@@ -222,10 +253,19 @@ export function PreviewHost({
           return;
         }
 
+        if (pmsg.type === "ELEMENT_SELECTED" && pmsg.instanceId === instanceId) {
+          const el = pmsg.element as SelectedElementInfo | undefined;
+          if (el && el.tagName) {
+            onElementSelectedRef.current?.(el);
+          }
+          return;
+        }
+
         if (pmsg.type === "RUNTIME_ERROR" && pmsg.instanceId === instanceId) {
           const phase = String(pmsg.phase ?? "runtime");
           const message = String(pmsg.message ?? "应用运行异常");
-          const isInitFailure = !readyReported || phase === "compile" || phase === "eval" || phase === "init";
+          const isInitFailure =
+            !readyReported || phase === "compile" || phase === "eval" || phase === "init";
           if (isInitFailure) {
             if (initTimer) {
               clearTimeout(initTimer);
@@ -258,7 +298,6 @@ export function PreviewHost({
       };
       activePort.start();
 
-      // Transfer port2 to opaque-origin sandbox iframe (targetOrigin '*' is required for opaque origin).
       iframe.contentWindow?.postMessage(
         { type: "INIT_PORT", instanceId, mode },
         "*",
@@ -275,6 +314,7 @@ export function PreviewHost({
       setErrorMsg(timeoutMsg);
       activePort?.close();
       activePort = null;
+      portRef.current = null;
       onErrorRef.current?.({
         errorCode: "RUNTIME_TIMEOUT",
         phase: "timeout",
@@ -316,9 +356,19 @@ export function PreviewHost({
         activePort.close();
         activePort = null;
       }
+      portRef.current = null;
       overlay.clear();
     };
-  }, [dataBaseUrl, sourceCode, sourceCss, mode, candidateRevision, candidateHash, reloadNonce, localReload]);
+  }, [
+    dataBaseUrl,
+    sourceCode,
+    sourceCss,
+    mode,
+    candidateRevision,
+    candidateHash,
+    reloadNonce,
+    localReload,
+  ]);
 
   if (hidden) {
     return srcdoc ? (
@@ -335,10 +385,16 @@ export function PreviewHost({
   return (
     <div className="relative flex h-full w-full items-center justify-center bg-slate-100/80 p-3">
       <div
-        className={`relative h-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm transition-all duration-200 ${
-          viewport === "mobile" ? "w-[390px] max-w-full" : "w-full"
-        }`}
+        className={`relative h-full overflow-hidden rounded-xl border bg-white shadow-sm transition-all duration-200 ${
+          selectMode ? "border-indigo-500 ring-2 ring-indigo-300/70" : "border-slate-200"
+        } ${viewport === "mobile" ? "w-[390px] max-w-full" : "w-full"}`}
       >
+        {selectMode && status === "ready" && (
+          <div className="pointer-events-none absolute left-1/2 top-2.5 z-20 -translate-x-1/2 rounded-full bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white shadow-md">
+            点选模式已开启 · 点击页面任意元素即可带入对话微调
+          </div>
+        )}
+
         {status === "loading" && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/90 text-sm text-slate-500">
             <div className="h-5 w-5 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />

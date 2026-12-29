@@ -66,6 +66,76 @@ export function buildTrustedBootstrapSrcdoc(bundle: RuntimeBundle, instanceId: s
   var readyTimer = null;
   var rootInstance = null;
 
+  // Visual Select & Edit state
+  var selectMode = false;
+  var highlightBox = null;
+  var highlightLabel = null;
+
+  function ensureHighlightEl() {
+    if (!highlightBox) {
+      highlightBox = document.createElement("div");
+      highlightBox.setAttribute("data-atoms-internal", "1");
+      highlightBox.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #4f46e5;background:rgba(79,70,229,0.10);border-radius:6px;display:none;transition:all 0.06s ease;";
+      highlightLabel = document.createElement("div");
+      highlightLabel.style.cssText = "position:absolute;top:-22px;left:0;background:#4f46e5;color:#fff;font-size:11px;font-family:monospace;padding:1px 6px;border-radius:4px;white-space:nowrap;";
+      highlightBox.appendChild(highlightLabel);
+      document.body.appendChild(highlightBox);
+    }
+  }
+
+  function hideHighlight() {
+    if (highlightBox) highlightBox.style.display = "none";
+  }
+
+  function setSelectMode(enabled) {
+    selectMode = Boolean(enabled);
+    document.documentElement.style.cursor = selectMode ? "crosshair" : "";
+    if (!selectMode) hideHighlight();
+  }
+
+  document.addEventListener("mousemove", function(ev) {
+    if (!selectMode) return;
+    var el = ev.target;
+    if (!el || !el.getBoundingClientRect || el === document.body || el === document.documentElement) {
+      hideHighlight();
+      return;
+    }
+    if (el.getAttribute && el.getAttribute("data-atoms-internal") === "1") return;
+    ensureHighlightEl();
+    var rect = el.getBoundingClientRect();
+    highlightBox.style.display = "block";
+    highlightBox.style.left = rect.left + "px";
+    highlightBox.style.top = rect.top + "px";
+    highlightBox.style.width = rect.width + "px";
+    highlightBox.style.height = rect.height + "px";
+    var tag = (el.tagName || "div").toLowerCase();
+    var txt = (el.innerText || "").trim().replace(/\\s+/g, " ").slice(0, 24);
+    highlightLabel.textContent = txt ? (tag + " · " + txt) : tag;
+  }, true);
+
+  document.addEventListener("click", function(ev) {
+    if (!selectMode) return;
+    var el = ev.target;
+    if (!el || el === document.body || el === document.documentElement) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    setSelectMode(false);
+
+    var tagName = (el.tagName || "div").toLowerCase();
+    var text = (el.innerText || el.getAttribute("placeholder") || el.getAttribute("aria-label") || "")
+      .trim()
+      .replace(/\\s+/g, " ")
+      .slice(0, 80);
+    var className = typeof el.className === "string" ? el.className.trim().slice(0, 140) : "";
+    var id = typeof el.id === "string" ? el.id.slice(0, 60) : "";
+
+    sendPort({
+      type: "ELEMENT_SELECTED",
+      instanceId: INSTANCE_ID,
+      element: { tagName: tagName, text: text, className: className, id: id }
+    });
+  }, true);
+
   function sendPort(msg) {
     if (port) {
       try { port.postMessage(msg); } catch (_) {}
@@ -296,6 +366,11 @@ export function buildTrustedBootstrapSrcdoc(bundle: RuntimeBundle, instanceId: s
       } else {
         entry.reject(new Error(msg.error || "atomsDB operation failed"));
       }
+      return;
+    }
+
+    if (msg.type === "SET_SELECT_MODE") {
+      setSelectMode(Boolean(msg.enabled));
       return;
     }
 

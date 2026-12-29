@@ -82,6 +82,10 @@ export async function POST(
   }
 
   const { payload } = claimed;
+  const brokenArtifact = payload.artifact;
+  if (!brokenArtifact) {
+    return jsonNoStore({ error: "MISSING_CANDIDATE", message: "缺少待修复的候选代码。" }, { status: 400 });
+  }
   const safeErrMsg = sanitizeErrorMessage(parsed.data.errorMessage);
 
   const stream = new ReadableStream<Uint8Array>({
@@ -103,10 +107,10 @@ export async function POST(
         const fixed = await runFixerAgent({
           errorCode: parsed.data.errorCode,
           errorMessage: safeErrMsg,
-          brokenCode: payload.artifact.code,
-          brokenCss: payload.artifact.css,
-          title: payload.artifact.title,
-          storageKeys: payload.artifact.storageKeys,
+          brokenCode: brokenArtifact.code,
+          brokenCss: brokenArtifact.css,
+          title: brokenArtifact.title,
+          storageKeys: brokenArtifact.storageKeys,
           signal: abortController.signal,
           onDelta: (chars) => send({ type: "generation.delta", chars }),
         });

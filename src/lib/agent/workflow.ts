@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   GeneratedAppArtifact,
   GeneratedAppArtifactSchema,
@@ -7,7 +8,14 @@ import {
 } from "@/lib/runtime/contract";
 import { callLlmStream, extractJsonFromText, LlmServiceError } from "./llm";
 
-const PLANNER_SYSTEM_PROMPT = `你是 Atoms 工作台的 Planner Agent（产品与任务规划师）。
+export interface SelectedElementContext {
+  tagName: string;
+  text?: string;
+  className?: string;
+  id?: string;
+}
+
+const PLANNER_SYSTEM_PROMPT = `你是 Atoms 团队的产品经理 Emma（Product Manager）。
 根据用户的中文或英文应用需求，输出一个简短、务实、可直接指导单页 React 应用实现的任务计划。
 必须严格返回纯 JSON 对象，不要包含任何额外解释：
 {
@@ -42,6 +50,71 @@ const RUNTIME_CONTRACT_RULES = `
   "css": "完整 styles.css 样式字符串"
 }`;
 
+export const RACE_VARIANT_SPECS = {
+  A: {
+    key: "A" as const,
+    label: "方案 A · 清新极简卡片风",
+    styleDirective:
+      "视觉方向：采用明亮清爽的浅色背景（#f8fafc + 纯白卡片 + 靛蓝/紫罗兰点缀）、充足留白、圆角卡片与清晰易用的轻量化交互布局。",
+  },
+  B: {
+    key: "B" as const,
+    label: "方案 B · 专业深色仪表盘风",
+    styleDirective:
+      "视觉方向：采用高质感的深色仪表盘风格（#0f172a 深灰蓝底 + #1e293b 卡片 + 翡翠绿/电光紫高亮）、信息密度更高、顶部指标看板 + 醒目的原生 SVG 数据可视化图。",
+  },
+};
+
+const AdvisorOutputSchema = z.object({
+  reply: z.string().trim().min(1).max(2000),
+  suggestions: z.array(z.string().trim().min(1).max(120)).max(4).default([]),
+});
+
+export async function runAdvisorAgent(params: {
+  agent: "emma" | "bob";
+  prompt: string;
+  existingVersion?: {
+    title: string;
+    summary: string;
+    storageKeys: string[];
+    sourceCode: string;
+  } | null;
+  signal?: AbortSignal;
+}): Promise<{ reply: string; suggestions: string[] }> {
+  const persona =
+    params.agent === "emma"
+      ? "你是 Atoms 团队的产品经理 Emma（Product Manager）。你专注于用户价值、功能拆解、交互体验优化与下一步产品迭代建议。"
+      : "你是 Atoms 团队的架构师 Bob（Architect）。你专注于组件结构、数据模型设计（atomsDB key 规划）、边界状态与代码可维护性评审。";
+
+  const systemPrompt = `${persona}
+请针对用户的问题给出简洁、专业、可直接落地的中文回复（不直接写整段源码）。
+必须严格返回纯 JSON：
+{
+  "reply": "清晰简洁的中文回复（建议分点，控制在 300 字以内）",
+  "suggestions": ["可直接发给 @Alex 执行的具体修改指令1", "具体修改指令2"]
+}`;
+
+  const contextText = params.existingVersion
+    ? `\n【当前项目信息】\n名称：${params.existingVersion.title}\n最近变更：${params.existingVersion.summary}\n持久化数据 Keys：${JSON.stringify(
+        params.existingVersion.storageKeys
+      )}\n当前源码片段（前 2500 字）：\n${params.existingVersion.sourceCode.slice(0, 2500)}`
+    : "\n当前项目尚未生成代码。";
+
+  const raw = await callLlmStream({
+    role: "planner",
+    systemPrompt,
+    userPrompt: `用户提问：${params.prompt}${contextText}`,
+    maxTokens: 3000,
+    signal: params.signal,
+  });
+
+  const parsed = AdvisorOutputSchema.safeParse(extractJsonFromText(raw));
+  if (!parsed.success) {
+    throw new LlmServiceError("SCHEMA_INVALID", "顾问角色返回格式校验失败。");
+  }
+  return parsed.data;
+}
+
 export async function runPlannerAgent(params: {
   prompt: string;
   signal?: AbortSignal;
@@ -64,6 +137,8 @@ export async function runPlannerAgent(params: {
 export async function runBuilderAgent(params: {
   prompt: string;
   plan?: PlannerOutput | null;
+  styleDirective?: string;
+  selectedElement?: SelectedElementContext | null;
   existingVersion?: {
     title: string;
     sourceCode: string;
@@ -73,9 +148,18 @@ export async function runBuilderAgent(params: {
   signal?: AbortSignal;
   onDelta?: (totalChars: number) => void;
 }): Promise<GeneratedAppArtifact> {
-  const systemPrompt = `你是 Atoms 工作台的 Builder Agent（资深全栈前端工程师）。
+  const systemPrompt = `你是 Atoms 团队的全栈工程师 Alex（Engineer）。
 你的目标是交付一个美观、精致、真正可交互、具备真实持久化能力的单文件 React 应用。
+${params.styleDirective ? `\n【本次指定设计风格】\n${params.styleDirective}\n` : ""}
 ${RUNTIME_CONTRACT_RULES}`;
+
+  const elementBlock = params.selectedElement
+    ? `\n【用户在预览页点选的目标元素上下文】\n- 标签：<${params.selectedElement.tagName}>\n- 文本：${
+        params.selectedElement.text || "(无)"
+      }\n- 类名：${params.selectedElement.className || "(无)"}\n- ID：${
+        params.selectedElement.id || "(无)"
+      }\n请重点围绕该元素及其所属区域精准响应用户的修改要求，保持页面其余功能稳定。\n`
+    : "";
 
   let userPrompt: string;
   if (params.existingVersion) {
@@ -83,7 +167,7 @@ ${RUNTIME_CONTRACT_RULES}`;
 必须保留用户未要求删除的功能，并严格复用已有 storageKeys（${JSON.stringify(
       params.existingVersion.storageKeys
     )}）保持旧数据兼容！
-
+${elementBlock}
 【用户修改需求】
 ${params.prompt}
 
@@ -96,7 +180,7 @@ ${params.existingVersion.sourceCss}
 请输出修改后的完整 JSON 对象。`;
   } else {
     const planText = params.plan
-      ? `\n【Planner 拆解的任务计划】\n标题：${params.plan.title}\n步骤：\n${params.plan.tasks
+      ? `\n【Emma 拆解的任务计划】\n标题：${params.plan.title}\n步骤：\n${params.plan.tasks
           .map((t, i) => `${i + 1}. ${t}`)
           .join("\n")}\n`
       : "";
@@ -137,7 +221,7 @@ export async function runFixerAgent(params: {
   signal?: AbortSignal;
   onDelta?: (totalChars: number) => void;
 }): Promise<GeneratedAppArtifact> {
-  const systemPrompt = `你是 Atoms 工作台的 Fixer Agent（编译与运行时错误修复专家）。
+  const systemPrompt = `你是 Atoms 团队的错误修复专家 Fixer Agent。
 请最小化精准修复下方代码的错误，保持原有全部功能、样式与数据 key 兼容。
 ${RUNTIME_CONTRACT_RULES}`;
 
