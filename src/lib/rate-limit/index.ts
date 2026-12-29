@@ -11,14 +11,23 @@ function envInt(name: string, fallback: number): number {
 }
 
 export function getTrustedClientIpHash(req: NextRequest): string {
-  // In production (Cloudflare Tunnel / Vercel / reverse proxy), prefer trusted edge headers.
+  // In production (Cloudflare Tunnel / Vercel / Tailscale Funnel / reverse proxy), prefer trusted edge headers.
+  const xffParts = req.headers
+    .get("x-forwarded-for")
+    ?.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const trustedProxyXff =
+    process.env.TRUST_PROXY_X_FORWARDED_FOR === "true"
+      ? xffParts?.[xffParts.length - 1]
+      : undefined;
+
   const ip =
     req.headers.get("cf-connecting-ip")?.trim() ||
     req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() ||
     req.headers.get("x-real-ip")?.trim() ||
-    (process.env.NODE_ENV !== "production"
-      ? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
-      : undefined) ||
+    trustedProxyXff ||
+    (process.env.NODE_ENV !== "production" ? xffParts?.[0] : undefined) ||
     "unknown-ip";
 
   return hashSecretValue(`ip:${ip}`);
