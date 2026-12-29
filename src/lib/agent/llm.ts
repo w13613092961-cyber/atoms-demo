@@ -191,24 +191,32 @@ export async function callLlmStream(params: {
     );
 
     let fullText = "";
+    let progressChars = 0;
     let lastReported = 0;
 
     for await (const chunk of stream) {
       if (params.signal?.aborted) {
         throw new Error("ABORTED");
       }
-      const delta = chunk.choices[0]?.delta?.content ?? "";
-      if (delta) {
-        fullText += delta;
-        if (params.onDelta && fullText.length - lastReported >= 60) {
-          lastReported = fullText.length;
-          params.onDelta(fullText.length);
+      const deltaObj = chunk.choices[0]?.delta as
+        | { content?: string | null; reasoning_content?: string | null }
+        | undefined;
+      const contentDelta = deltaObj?.content ?? "";
+      const reasoningDelta = deltaObj?.reasoning_content ?? "";
+      if (contentDelta) {
+        fullText += contentDelta;
+      }
+      if (contentDelta || reasoningDelta) {
+        progressChars += contentDelta.length + reasoningDelta.length;
+        if (params.onDelta && progressChars - lastReported >= 60) {
+          lastReported = progressChars;
+          params.onDelta(progressChars);
         }
       }
     }
 
-    if (params.onDelta && fullText.length > lastReported) {
-      params.onDelta(fullText.length);
+    if (params.onDelta && progressChars > lastReported) {
+      params.onDelta(progressChars);
     }
 
     return fullText;

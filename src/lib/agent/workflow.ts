@@ -50,7 +50,7 @@ export async function runPlannerAgent(params: {
     role: "planner",
     systemPrompt: PLANNER_SYSTEM_PROMPT,
     userPrompt: `用户需求：${params.prompt}`,
-    maxTokens: 600,
+    maxTokens: 2048,
     signal: params.signal,
   });
 
@@ -112,7 +112,7 @@ ${planText}
     role: "builder",
     systemPrompt,
     userPrompt,
-    maxTokens: 6000,
+    maxTokens: 12000,
     signal: params.signal,
     onDelta: params.onDelta,
   });
@@ -159,7 +159,7 @@ ${params.brokenCss}
     role: "fixer",
     systemPrompt,
     userPrompt,
-    maxTokens: 6000,
+    maxTokens: 12000,
     signal: params.signal,
     onDelta: params.onDelta,
   });
