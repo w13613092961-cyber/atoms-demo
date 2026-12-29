@@ -23,7 +23,13 @@ export function hashSecretValue(raw: string): string {
   return crypto.createHmac("sha256", getSessionSecret()).update(raw).digest("hex");
 }
 
-export function buildSessionCookieValue(token: string): string {
+export function isHttpsRequest(req: NextRequest): boolean {
+  const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  if (fwdProto) return fwdProto === "https";
+  return req.nextUrl.protocol === "https:";
+}
+
+export function buildSessionCookieValue(token: string, isSecure: boolean): string {
   const parts = [
     `${SESSION_COOKIE_NAME}=${token}`,
     "Path=/",
@@ -31,7 +37,7 @@ export function buildSessionCookieValue(token: string): string {
     "SameSite=Lax",
     `Max-Age=${SESSION_TTL_SECONDS}`,
   ];
-  if (process.env.NODE_ENV === "production") {
+  if (isSecure) {
     parts.push("Secure");
   }
   return parts.join("; ");
@@ -80,7 +86,7 @@ export async function getOrCreateSession(req: NextRequest): Promise<SessionConte
   return {
     sessionId: created.id,
     isNew: true,
-    setCookieHeader: buildSessionCookieValue(token),
+    setCookieHeader: buildSessionCookieValue(token, isHttpsRequest(req)),
   };
 }
 
