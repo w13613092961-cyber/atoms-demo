@@ -16,7 +16,7 @@ import {
 } from "@/lib/runs/service";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 120;
+export const maxDuration = 60;
 
 const RepairSchema = z.object({
   candidateRevision: z.number().int().positive(),

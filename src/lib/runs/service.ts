@@ -499,8 +499,8 @@ export async function commitRunVersion(params: {
       .returning();
 
     const nextTitle =
-      nextVersionNum === 1 && (!project.title || project.title === "未命名应用")
-        ? artifact.title
+      nextVersionNum === 1 && artifact.title.trim()
+        ? artifact.title.trim().slice(0, 80)
         : project.title;
 
     await tx
