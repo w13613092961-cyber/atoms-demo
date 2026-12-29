@@ -37,19 +37,33 @@ function getClientAndConfig() {
 
 export function extractJsonFromText(raw: string): unknown {
   const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new LlmServiceError("SCHEMA_INVALID", "模型返回内容为空，未输出有效 JSON。");
+  }
   try {
     return JSON.parse(trimmed);
   } catch {
     const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
     if (fenceMatch?.[1]) {
-      return JSON.parse(fenceMatch[1].trim());
+      try {
+        return JSON.parse(fenceMatch[1].trim());
+      } catch {
+        // fall through
+      }
     }
     const firstBrace = trimmed.indexOf("{");
     const lastBrace = trimmed.lastIndexOf("}");
     if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+      try {
+        return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+      } catch {
+        // fall through
+      }
     }
-    throw new LlmServiceError("SCHEMA_INVALID", "模型返回的内容不是有效的 JSON 结构。");
+    throw new LlmServiceError(
+      "SCHEMA_INVALID",
+      "模型输出的 JSON 不完整或格式有误（可能是输出长度截断），请点击重试。"
+    );
   }
 }
 
