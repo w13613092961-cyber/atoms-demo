@@ -20,9 +20,10 @@ function getClientAndConfig() {
       "服务端尚未配置 LLM_API_KEY，请先在环境变量中配置 OpenAI 兼容模型密钥。"
     );
   }
-  const baseURL = process.env.LLM_BASE_URL?.trim() || "https://api.openai.com/v1";
+  const baseURL = (process.env.LLM_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
   const model = process.env.LLM_MODEL?.trim() || "gpt-4.1";
   const plannerModel = process.env.LLM_PLANNER_MODEL?.trim() || model;
+  const wireApi = (process.env.LLM_WIRE_API?.trim() || "chat").toLowerCase();
 
   const client = new OpenAI({
     apiKey,
@@ -31,7 +32,7 @@ function getClientAndConfig() {
     timeout: 90_000,
   });
 
-  return { client, model, plannerModel };
+  return { client, apiKey, baseURL, model, plannerModel, wireApi };
 }
 
 export function extractJsonFromText(raw: string): unknown {
@@ -39,7 +40,6 @@ export function extractJsonFromText(raw: string): unknown {
   try {
     return JSON.parse(trimmed);
   } catch {
-    // Strip markdown code fences if present
     const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
     if (fenceMatch?.[1]) {
       return JSON.parse(fenceMatch[1].trim());
@@ -51,6 +51,93 @@ export function extractJsonFromText(raw: string): unknown {
     }
     throw new LlmServiceError("SCHEMA_INVALID", "模型返回的内容不是有效的 JSON 结构。");
   }
+}
+
+async function callResponsesApiStream(params: {
+  baseURL: string;
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  userPrompt: string;
+  maxTokens: number;
+  signal?: AbortSignal;
+  onDelta?: (totalChars: number) => void;
+}): Promise<string> {
+  const res = await fetch(`${params.baseURL}/responses`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${params.apiKey}`,
+    },
+    body: JSON.stringify({
+      model: params.model,
+      instructions: params.systemPrompt,
+      input: params.userPrompt,
+      max_output_tokens: params.maxTokens,
+      stream: true,
+    }),
+    signal: params.signal,
+  });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`HTTP ${res.status} ${text.slice(0, 400)}`);
+  }
+  if (!res.body) {
+    throw new Error("Responses API 未返回流式响应体");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let fullText = "";
+  let lastReported = 0;
+
+  try {
+    while (true) {
+      if (params.signal?.aborted) throw new Error("ABORTED");
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.replace(/\r\n/g, "\n").split("\n\n");
+      buffer = frames.pop() ?? "";
+
+      for (const frame of frames) {
+        const dataLines = frame
+          .split("\n")
+          .filter((l) => l.startsWith("data:"))
+          .map((l) => l.slice(5).trimStart());
+        if (dataLines.length === 0) continue;
+        const raw = dataLines.join("\n");
+        if (raw === "[DONE]") continue;
+        try {
+          const evt = JSON.parse(raw) as { type?: string; delta?: string; response?: { output_text?: string } };
+          if (evt.type === "response.output_text.delta" && typeof evt.delta === "string") {
+            fullText += evt.delta;
+            if (params.onDelta && fullText.length - lastReported >= 60) {
+              lastReported = fullText.length;
+              params.onDelta(fullText.length);
+            }
+          } else if (
+            evt.type === "response.completed" &&
+            !fullText &&
+            typeof evt.response?.output_text === "string"
+          ) {
+            fullText = evt.response.output_text;
+          }
+        } catch {
+          // ignore non-json SSE line
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (params.onDelta && fullText.length > lastReported) {
+    params.onDelta(fullText.length);
+  }
+  return fullText;
 }
 
 export async function callLlmStream(params: {
@@ -71,10 +158,23 @@ export async function callLlmStream(params: {
     );
   }
 
-  const { client, model, plannerModel } = getClientAndConfig();
+  const { client, apiKey, baseURL, model, plannerModel, wireApi } = getClientAndConfig();
   const targetModel = params.role === "planner" ? plannerModel : model;
 
   try {
+    if (wireApi === "responses") {
+      return await callResponsesApiStream({
+        baseURL,
+        apiKey,
+        model: targetModel,
+        systemPrompt: params.systemPrompt,
+        userPrompt: params.userPrompt,
+        maxTokens: params.maxTokens,
+        signal: params.signal,
+        onDelta: params.onDelta,
+      });
+    }
+
     const stream = await client.chat.completions.create(
       {
         model: targetModel,

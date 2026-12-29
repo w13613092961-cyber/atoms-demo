@@ -106,9 +106,10 @@ async function createDbInstance(): Promise<AppDb> {
   const databaseUrl = process.env.DATABASE_URL?.trim();
 
   if (!databaseUrl) {
-    if (process.env.NODE_ENV === "production") {
+    const allowEmbeddedPglite = process.env.ALLOW_EMBEDDED_PGLITE === "true";
+    if (process.env.NODE_ENV === "production" && !allowEmbeddedPglite) {
       throw new Error(
-        "DATABASE_URL is required in production. Silent fallback to embedded local storage is disabled."
+        "DATABASE_URL is required in production unless ALLOW_EMBEDDED_PGLITE=true is explicitly set for single-node deployment."
       );
     }
 
