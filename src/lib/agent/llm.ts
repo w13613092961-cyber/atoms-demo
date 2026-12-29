@@ -1,0 +1,125 @@
+import OpenAI from "openai";
+import { consumeGlobalLlmCall } from "@/lib/rate-limit";
+import { sanitizeErrorMessage } from "@/lib/runtime/contract";
+
+export class LlmServiceError extends Error {
+  constructor(
+    public readonly code: "LLM_UNAVAILABLE" | "RATE_LIMITED" | "LLM_TIMEOUT" | "SCHEMA_INVALID",
+    message: string,
+    public readonly retryAfterSeconds?: number
+  ) {
+    super(message);
+  }
+}
+
+function getClientAndConfig() {
+  const apiKey = process.env.LLM_API_KEY?.trim();
+  if (!apiKey) {
+    throw new LlmServiceError(
+      "LLM_UNAVAILABLE",
+      "服务端尚未配置 LLM_API_KEY，请先在环境变量中配置 OpenAI 兼容模型密钥。"
+    );
+  }
+  const baseURL = process.env.LLM_BASE_URL?.trim() || "https://api.openai.com/v1";
+  const model = process.env.LLM_MODEL?.trim() || "gpt-4.1";
+  const plannerModel = process.env.LLM_PLANNER_MODEL?.trim() || model;
+
+  const client = new OpenAI({
+    apiKey,
+    baseURL,
+    maxRetries: 0, // Strictly 0 so SDK never bypasses global LLM call quota
+    timeout: 90_000,
+  });
+
+  return { client, model, plannerModel };
+}
+
+export function extractJsonFromText(raw: string): unknown {
+  const trimmed = raw.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // Strip markdown code fences if present
+    const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenceMatch?.[1]) {
+      return JSON.parse(fenceMatch[1].trim());
+    }
+    const firstBrace = trimmed.indexOf("{");
+    const lastBrace = trimmed.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    }
+    throw new LlmServiceError("SCHEMA_INVALID", "模型返回的内容不是有效的 JSON 结构。");
+  }
+}
+
+export async function callLlmStream(params: {
+  role: "planner" | "builder" | "fixer";
+  systemPrompt: string;
+  userPrompt: string;
+  maxTokens: number;
+  signal?: AbortSignal;
+  onDelta?: (totalChars: number) => void;
+}): Promise<string> {
+  // Atomically pre-reserve global outbound LLM call budget BEFORE calling provider.
+  const budget = await consumeGlobalLlmCall();
+  if (!budget.allowed) {
+    throw new LlmServiceError(
+      "RATE_LIMITED",
+      "今日全站 AI 模型调用额度已用尽，请稍后再试；您仍可继续使用已有应用与精选案例。",
+      budget.retryAfterSeconds
+    );
+  }
+
+  const { client, model, plannerModel } = getClientAndConfig();
+  const targetModel = params.role === "planner" ? plannerModel : model;
+
+  try {
+    const stream = await client.chat.completions.create(
+      {
+        model: targetModel,
+        stream: true,
+        temperature: params.role === "planner" ? 0.2 : 0.3,
+        max_tokens: params.maxTokens,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: params.systemPrompt },
+          { role: "user", content: params.userPrompt },
+        ],
+      },
+      { signal: params.signal }
+    );
+
+    let fullText = "";
+    let lastReported = 0;
+
+    for await (const chunk of stream) {
+      if (params.signal?.aborted) {
+        throw new Error("ABORTED");
+      }
+      const delta = chunk.choices[0]?.delta?.content ?? "";
+      if (delta) {
+        fullText += delta;
+        if (params.onDelta && fullText.length - lastReported >= 60) {
+          lastReported = fullText.length;
+          params.onDelta(fullText.length);
+        }
+      }
+    }
+
+    if (params.onDelta && fullText.length > lastReported) {
+      params.onDelta(fullText.length);
+    }
+
+    return fullText;
+  } catch (err) {
+    if (params.signal?.aborted || (err instanceof Error && err.message === "ABORTED")) {
+      throw err;
+    }
+    const msg = sanitizeErrorMessage(err);
+    if (/timeout|timed out|ETIMEDOUT/i.test(msg)) {
+      throw new LlmServiceError("LLM_TIMEOUT", `模型响应超时：${msg}`);
+    }
+    throw new LlmServiceError("LLM_UNAVAILABLE", `模型调用失败：${msg}`);
+  }
+}
