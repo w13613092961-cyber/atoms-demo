@@ -11,8 +11,9 @@ function envInt(name: string, fallback: number): number {
 }
 
 export function getTrustedClientIpHash(req: NextRequest): string {
-  // In production (Vercel / reverse proxy), prefer trusted platform headers.
+  // In production (Cloudflare Tunnel / Vercel / reverse proxy), prefer trusted edge headers.
   const ip =
+    req.headers.get("cf-connecting-ip")?.trim() ||
     req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() ||
     req.headers.get("x-real-ip")?.trim() ||
     (process.env.NODE_ENV !== "production"

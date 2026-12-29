@@ -26,6 +26,8 @@ export function hashSecretValue(raw: string): string {
 export function isHttpsRequest(req: NextRequest): boolean {
   const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
   if (fwdProto) return fwdProto === "https";
+  const cfVisitor = req.headers.get("cf-visitor");
+  if (cfVisitor && cfVisitor.includes('"https"')) return true;
   return req.nextUrl.protocol === "https:";
 }
 
@@ -125,7 +127,9 @@ export function assertSameOrigin(req: NextRequest): NextResponse | null {
     return null;
   }
 
-  const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
+  const host =
+    req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    req.headers.get("host")?.trim();
   if (!host) return null;
 
   const origin = req.headers.get("origin");
