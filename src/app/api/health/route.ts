@@ -10,7 +10,7 @@ export async function GET() {
     await db.execute(sql`SELECT 1`);
     return jsonNoStore({
       ok: true,
-      db: process.env.DATABASE_URL ? "postgres" : "pglite-dev",
+      db: process.env.DATABASE_URL ? "postgres" : "pglite",
       llmConfigured: Boolean(process.env.LLM_API_KEY?.trim()),
       runtimeVersion: "1.0",
     });

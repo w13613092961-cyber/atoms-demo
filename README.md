@@ -6,8 +6,8 @@
 
 ## 在线体验地址
 
-- **公网可测试链接**：*(部署至 Vercel 后在此填入，例如 `https://atoms-demo-xxx.vercel.app`)*
-- **无需注册/登录**：打开链接即自动签发匿名私有工作空间（`HttpOnly` Cookie），可直接体验预置精选案例、发起单路/Race 双方案生成、多轮迭代与隔离分享。
+- **公网可测试链接**：[https://saas-10-11-2-88.taild8ec65.ts.net](https://saas-10-11-2-88.taild8ec65.ts.net)
+- **无需注册/登录**：打开链接即自动签发匿名私有工作空间（`HttpOnly; SameSite=Lax; Secure` Cookie），可直接体验预置精选案例、发起单路 / Race 双方案生成、多轮迭代与隔离分享。
 
 ---
 
@@ -78,17 +78,25 @@ pnpm dev
 
 访问 `http://localhost:3000` 即可体验（健康检查：`GET /api/health`）。
 
-### 2. 部署到 Vercel + Neon PostgreSQL
-1. 在 [Neon](https://neon.tech/) 创建免费 PostgreSQL 数据库并复制 Pooled `DATABASE_URL`。
-2. 在 [Vercel](https://vercel.com/) 导入本仓库，在 **Environment Variables** 中配置：
-   - `DATABASE_URL`：Neon 连接串（`postgresql://...?sslmode=require`）
+### 2. 线上部署形态（两种支持路径）
+
+#### A. 当前公开演示环境（单机零外部基础设施依赖）
+为保证 48 小时交付周期内快速上线与可控运维，当前在线演示采用**单进程 Linux（Node.js 22 + systemd）仅监听 `127.0.0.1:3000`**，配合磁盘持久化嵌入式 PostgreSQL（`ALLOW_EMBEDDED_PGLITE="true"`，数据落盘 `.data/pglite`）与 **Tailscale Funnel** 自动签发 Let's Encrypt HTTPS 证书对外提供服务：
+- 仅暴露单端口 HTTPS，无公网入站开放端口；开启 `TRUST_PROXY_X_FORWARDED_FOR="true"` 读取单跳反代真实客户端 IP；
+- 进程受 `systemd` `MemoryMax=1G`、`NoNewPrivileges=true` 约束，并配置全站 200 次/日、单 IP 50 次/日、单 Session 20 次/日原子限流；
+- 适用边界：该形态定位于低并发笔试演示，不作为多实例高可用生产集群；切换外部 PostgreSQL 仅需注入 `DATABASE_URL`。
+
+#### B. 标准云端 / Serverless 部署（Vercel / Node 托管 + Neon PostgreSQL）
+1. 在 [Neon](https://neon.tech/) 或任意托管 PostgreSQL 创建数据库并获取连接串 `DATABASE_URL`。
+2. 在部署平台导入本仓库，在 **Environment Variables** 中配置：
+   - `DATABASE_URL`：PostgreSQL 连接串（`postgresql://...?sslmode=require`）
    - `LLM_BASE_URL`：OpenAI 兼容网关地址（如 `https://api.deepseek.com/v1` 或中转站）
    - `LLM_WIRE_API`：`chat`（或 `responses`）
    - `LLM_API_KEY`：服务端 API 密钥（切勿加 `NEXT_PUBLIC_`）
    - `LLM_MODEL` / `LLM_PLANNER_MODEL`：模型名称（如 `deepseek-v4-pro` / `deepseek-chat` / `gpt-4.1`）
    - `SESSION_SECRET`：64 位随机字符串（`openssl rand -hex 32`）
-   - `DAILY_GLOBAL_LLM_CALL_LIMIT`：全站每日模型调用上限（默认 `500`）
-3. 在 **Project Settings → Functions** 推荐将 Function Region 选为 Singapore (`sin1`) 或 Hong Kong (`hkg1`)，点击 Deploy 即可自动完成构建与 8 表初始化（已适配 Vercel Hobby 免费版 `maxDuration = 60`）。
+   - `DAILY_GLOBAL_LLM_CALL_LIMIT`：全站每日模型调用上限（推荐 `200`）
+3. 构建启动（`pnpm install && pnpm build && pnpm start`）后，首次请求自动初始化 8 张 PostgreSQL 表结构（已适配 Vercel Hobby `maxDuration = 60`）。
 
 ---
 
