@@ -1225,8 +1225,9 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
 
         {/* Right: Race Arena | Live Preview | Database Inspector | Read-Only Code Viewer */}
         <section className="relative flex min-h-0 flex-1 flex-col bg-slate-100">
-          {raceArena ? (
-            <div className="flex h-full flex-col">
+          {/* Keep Race Arena mounted across tab switches so sandboxes do not reload */}
+          {raceArena && (
+            <div className={rightTab === "preview" ? "flex h-full flex-col" : "hidden"}>
               <div className="flex items-center justify-between border-b border-violet-200 bg-violet-50 px-4 py-2.5">
                 <div className="flex items-center gap-2 text-xs font-bold text-violet-900">
                   <Swords className="h-4 w-4 text-violet-600" />
@@ -1303,43 +1304,72 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                 })}
               </div>
             </div>
-          ) : rightTab === "data" ? (
-            <DatabaseInspector
-              projectId={project.id}
-              onDataMutated={() => setLiveReloadNonce((n) => n + 1)}
-            />
-          ) : rightTab === "code" && currentVersion ? (
-            <CodeViewer
-              title={project.title}
-              sourceCode={currentVersion.sourceCode}
-              sourceCss={currentVersion.sourceCss}
-            />
-          ) : currentVersion ? (
-            <PreviewHost
-              dataBaseUrl={`/api/projects/${project.id}/data`}
-              sourceCode={currentVersion.sourceCode}
-              sourceCss={currentVersion.sourceCss}
-              mode="live"
-              viewport={viewport}
-              reloadNonce={liveReloadNonce}
-              selectMode={selectMode}
-              onElementSelected={(el) => {
-                setSelectedElement(el);
-                setSelectMode(false);
-                showToast(`已选中 <${el.tagName}> 元素，请输入修改需求`);
-              }}
-            />
-          ) : (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-slate-400">
-              <Sparkles className="h-10 w-10 text-indigo-300" />
-              <div className="text-sm font-medium text-slate-600">
-                {progress.active ? "正在构建您的应用，预检通过后将在此展示..." : "等待应用生成"}
-              </div>
-              <div className="max-w-sm text-xs text-slate-400">
-                所有应用运行在零外部 CDN 的安全隔离沙箱内，并在「数据」面板实时可见持久化记录。
-              </div>
+          )}
+
+          {raceArena && rightTab !== "preview" && (
+            <div className="flex shrink-0 items-center justify-between border-b border-violet-200 bg-violet-50 px-4 py-2 text-xs text-violet-900">
+              <span>
+                当前正在查看已提交版本数据/源码；Race 双方案仍在后台保持就绪，可随时切回选择采用。
+              </span>
+              <button
+                type="button"
+                onClick={() => setRightTab("preview")}
+                className="ml-3 shrink-0 rounded-md bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-700"
+              >
+                返回 Race 对比
+              </button>
             </div>
           )}
+
+          {rightTab === "data" ? (
+            <div className="min-h-0 flex-1">
+              <DatabaseInspector
+                projectId={project.id}
+                onDataMutated={() => setLiveReloadNonce((n) => n + 1)}
+              />
+            </div>
+          ) : rightTab === "code" ? (
+            currentVersion ? (
+              <div className="min-h-0 flex-1">
+                <CodeViewer
+                  title={project.title}
+                  sourceCode={currentVersion.sourceCode}
+                  sourceCss={currentVersion.sourceCss}
+                />
+              </div>
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-xs text-slate-500">
+                <span>尚未提交正式版本源码，请先等待生成完成或在 Race 对比中选择采用方案。</span>
+              </div>
+            )
+          ) : !raceArena ? (
+            currentVersion ? (
+              <PreviewHost
+                dataBaseUrl={`/api/projects/${project.id}/data`}
+                sourceCode={currentVersion.sourceCode}
+                sourceCss={currentVersion.sourceCss}
+                mode="live"
+                viewport={viewport}
+                reloadNonce={liveReloadNonce}
+                selectMode={selectMode}
+                onElementSelected={(el) => {
+                  setSelectedElement(el);
+                  setSelectMode(false);
+                  showToast(`已选中 <${el.tagName}> 元素，请输入修改需求`);
+                }}
+              />
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-slate-400">
+                <Sparkles className="h-10 w-10 text-indigo-300" />
+                <div className="text-sm font-medium text-slate-600">
+                  {progress.active ? "正在构建您的应用，预检通过后将在此展示..." : "等待应用生成"}
+                </div>
+                <div className="max-w-sm text-xs text-slate-400">
+                  所有应用运行在零外部 CDN 的安全隔离沙箱内，并在「数据」面板实时可见持久化记录。
+                </div>
+              </div>
+            )
+          ) : null}
 
           {/* Hidden Preflight Sandbox for standard single-variant verification */}
           {preflight && (
