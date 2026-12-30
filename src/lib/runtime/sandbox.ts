@@ -8,11 +8,28 @@ export interface RuntimeBundle {
 let cachedBundlePromise: Promise<RuntimeBundle> | null = null;
 
 async function fetchTextAsset(url: string): Promise<string> {
-  const res = await fetch(url, { cache: "force-cache" });
-  if (!res.ok) {
-    throw new Error(`无法加载本地运行时资产 ${url} (HTTP ${res.status})`);
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const res = await fetch(url, { cache: "force-cache", signal: controller.signal });
+      if (!res.ok) {
+        throw new Error(`无法加载本地运行时资产 ${url} (HTTP ${res.status})`);
+      }
+      return await res.text();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  return res.text();
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error(`加载本地运行时资产超时：${url}`);
 }
 
 export function loadLocalRuntimeBundle(): Promise<RuntimeBundle> {

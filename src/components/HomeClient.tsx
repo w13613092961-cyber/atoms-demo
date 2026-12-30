@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { loadLocalRuntimeBundle } from "@/lib/runtime/sandbox";
 import {
   ArrowRight,
   FolderKanban,
@@ -79,6 +80,11 @@ export function HomeClient() {
 
   useEffect(() => {
     void fetchHomeData();
+    // Pre-warm sandbox runtime assets in the background so workspace/showcase previews boot instantly.
+    const t = setTimeout(() => {
+      void loadLocalRuntimeBundle().catch(() => {});
+    }, 300);
+    return () => clearTimeout(t);
   }, []);
 
   async function handleStartPrompt(rawPrompt?: string, overrideMode?: GenerationMode) {

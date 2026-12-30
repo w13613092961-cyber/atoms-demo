@@ -67,8 +67,11 @@ export function PreviewHost({
 }: PreviewHostProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const portRef = useRef<MessagePort | null>(null);
-  const [srcdoc, setSrcdoc] = useState<string>("");
+  const [sandboxFrame, setSandboxFrame] = useState<{ instanceId: string; html: string } | null>(
+    null
+  );
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [loadingText, setLoadingText] = useState<string>("正在加载隔离沙箱运行时...");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [localReload, setLocalReload] = useState(0);
 
@@ -103,8 +106,9 @@ export function PreviewHost({
     const overlay = new Map<string, unknown>();
 
     setStatus("loading");
+    setLoadingText("正在加载隔离沙箱运行时...");
     setErrorMsg(null);
-    setSrcdoc("");
+    setSandboxFrame(null);
 
     async function handleDbMessage(
       port: MessagePort,
@@ -307,28 +311,30 @@ export function PreviewHost({
 
     window.addEventListener("message", onWindowMessage);
 
-    initTimer = setTimeout(() => {
-      if (cancelled || readyReported) return;
-      setStatus("error");
-      const timeoutMsg = "应用沙箱初始化超时（8 秒），请尝试重新加载或重新生成。";
-      setErrorMsg(timeoutMsg);
-      activePort?.close();
-      activePort = null;
-      portRef.current = null;
-      onErrorRef.current?.({
-        errorCode: "RUNTIME_TIMEOUT",
-        phase: "timeout",
-        message: timeoutMsg,
-        candidateRevision,
-        candidateHash,
-      });
-    }, 8000);
-
     loadLocalRuntimeBundle()
       .then((bundle) => {
         if (cancelled) return;
+        setLoadingText("正在编译并启动应用...");
         const html = buildTrustedBootstrapSrcdoc(bundle, instanceId);
-        setSrcdoc(html);
+        setSandboxFrame({ instanceId, html });
+
+        // Start execution/handshake timeout ONLY after runtime assets are loaded and iframe is mounted.
+        initTimer = setTimeout(() => {
+          if (cancelled || readyReported) return;
+          setStatus("error");
+          const timeoutMsg = "应用沙箱初始化超时（12 秒），请尝试重新加载或重新生成。";
+          setErrorMsg(timeoutMsg);
+          activePort?.close();
+          activePort = null;
+          portRef.current = null;
+          onErrorRef.current?.({
+            errorCode: "RUNTIME_TIMEOUT",
+            phase: "timeout",
+            message: timeoutMsg,
+            candidateRevision,
+            candidateHash,
+          });
+        }, 12_000);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -371,12 +377,13 @@ export function PreviewHost({
   ]);
 
   if (hidden) {
-    return srcdoc ? (
+    return sandboxFrame ? (
       <iframe
+        key={sandboxFrame.instanceId}
         ref={iframeRef}
         title="Preflight Sandbox"
         sandbox="allow-scripts"
-        srcDoc={srcdoc}
+        srcDoc={sandboxFrame.html}
         className="pointer-events-none fixed -left-[9999px] top-0 h-[720px] w-[1024px] opacity-0"
       />
     ) : null;
@@ -398,7 +405,7 @@ export function PreviewHost({
         {status === "loading" && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/90 text-sm text-slate-500">
             <div className="h-5 w-5 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
-            <span>正在初始化隔离沙箱并启动应用...</span>
+            <span>{loadingText}</span>
           </div>
         )}
 
@@ -420,12 +427,13 @@ export function PreviewHost({
           </div>
         )}
 
-        {srcdoc && (
+        {sandboxFrame && (
           <iframe
+            key={sandboxFrame.instanceId}
             ref={iframeRef}
             title="Atoms App Preview"
             sandbox="allow-scripts"
-            srcDoc={srcdoc}
+            srcDoc={sandboxFrame.html}
             className="h-full w-full border-0 bg-white"
           />
         )}
