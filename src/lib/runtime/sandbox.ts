@@ -215,6 +215,11 @@ export function buildTrustedBootstrapSrcdoc(bundle: RuntimeBundle, instanceId: s
     });
   }
 
+  // Safety net: allow React #root onSubmit handlers to run first, then always prevent native iframe form navigation.
+  document.addEventListener("submit", function(ev) {
+    ev.preventDefault();
+  }, false);
+
   window.addEventListener("error", function(ev) {
     if (!activeCandidate) return;
     reportRuntimeError(bootPhase === "ready" ? "runtime" : "init", ev.error || ev.message || "Script error");

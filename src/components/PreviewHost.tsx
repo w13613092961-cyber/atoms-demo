@@ -397,7 +397,7 @@ export function PreviewHost({
         key={sandboxFrame.instanceId}
         ref={iframeRef}
         title="Preflight Sandbox"
-        sandbox="allow-scripts"
+        sandbox="allow-scripts allow-forms"
         srcDoc={sandboxFrame.html}
         className="pointer-events-none fixed -left-[9999px] top-0 h-[720px] w-[1024px] opacity-0"
       />
@@ -447,7 +447,7 @@ export function PreviewHost({
             key={sandboxFrame.instanceId}
             ref={iframeRef}
             title="Atoms App Preview"
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-forms"
             srcDoc={sandboxFrame.html}
             className="h-full w-full border-0 bg-white"
           />
