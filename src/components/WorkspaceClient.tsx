@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Send,
   Share2,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Square,
@@ -26,11 +27,13 @@ import {
   Trash2,
   Trophy,
   Users,
+  Wrench,
   X,
   Zap,
 } from "lucide-react";
 import {
   PreviewHost,
+  type RuntimeAuditReport,
   type RuntimeErrorPayload,
   type SelectedElementInfo,
 } from "@/components/PreviewHost";
@@ -171,7 +174,14 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
 
   const [preflight, setPreflight] = useState<PreflightCandidate | null>(null);
   const [raceArena, setRaceArena] = useState<RaceArenaState | null>(null);
+  const [runtimeAudit, setRuntimeAudit] = useState<RuntimeAuditReport | null>(null);
+  const [showAuditMenu, setShowAuditMenu] = useState(false);
   const [showVersionsMenu, setShowVersionsMenu] = useState(false);
+
+  useEffect(() => {
+    setRuntimeAudit(null);
+    setShowAuditMenu(false);
+  }, [currentVersion?.id, liveReloadNonce]);
   const [showShareModal, setShowShareModal] = useState(false);
   const [shareBusy, setShareBusy] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
@@ -843,6 +853,100 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
         <div className="flex items-center gap-1.5">
           {rightTab === "preview" && currentVersion && !raceArena && (
             <>
+              {/* Runtime Auto-Audit Badge & One-Click Fix Popover */}
+              {runtimeAudit && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAuditMenu((v) => !v);
+                      setShowVersionsMenu(false);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                      runtimeAudit.issues.length === 0
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                        : "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                    }`}
+                    title="沙箱运行时自动体检报告（支持一键交由 Alex 修复）"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>
+                      体检 {runtimeAudit.score}
+                      {runtimeAudit.issues.length > 0 ? ` · ${runtimeAudit.issues.length}项待修` : ""}
+                    </span>
+                  </button>
+
+                  {showAuditMenu && (
+                    <div className="absolute right-0 top-10 z-30 w-80 rounded-xl border border-slate-200 bg-white p-3 shadow-xl">
+                      <div className="mb-2 flex items-center justify-between">
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">
+                            沙箱运行时自动体检 · {runtimeAudit.score} / 100
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            视口 {runtimeAudit.viewportWidth}px · 渲染 {runtimeAudit.bootMs}ms（切换桌面/移动端自动复检）
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowAuditMenu(false)}
+                          className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {runtimeAudit.checks.map((chk) => (
+                          <div
+                            key={chk.id}
+                            className="flex items-start justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-2.5 py-1.5 text-[11px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-800">{chk.label}</div>
+                              <div className="text-slate-500">{chk.detail}</div>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                chk.status === "pass"
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : chk.status === "warn"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-rose-100 text-rose-700"
+                              }`}
+                            >
+                              {chk.status === "pass" ? "通过" : chk.status === "warn" ? "预警" : "异常"}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {runtimeAudit.issues.length > 0 ? (
+                        <button
+                          type="button"
+                          disabled={progress.active || Boolean(raceArena)}
+                          onClick={() => {
+                            const fixPrompt = `请根据沙箱自动体检结果修复以下问题，同时完整保留现有业务数据结构：\n${runtimeAudit.issues
+                              .map((it, idx) => `${idx + 1}. ${it}`)
+                              .join("\n")}`;
+                            setShowAuditMenu(false);
+                            void handleGenerate(fixPrompt, "engineer");
+                          }}
+                          className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+                        >
+                          <Wrench className="h-3.5 w-3.5" />
+                          一键交由 Alex 自动修复
+                        </button>
+                      ) : (
+                        <div className="mt-2.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-center text-[11px] font-medium text-emerald-700">
+                          全部 5 项运行时健康指标通过，可直接交互或发布分享
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => setSelectMode((s) => !s)}
@@ -1352,6 +1456,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                 viewport={viewport}
                 reloadNonce={liveReloadNonce}
                 selectMode={selectMode}
+                onAudit={(report) => setRuntimeAudit(report)}
                 onElementSelected={(el) => {
                   setSelectedElement(el);
                   setSelectMode(false);

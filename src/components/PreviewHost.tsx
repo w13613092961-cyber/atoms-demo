@@ -5,7 +5,10 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import {
   buildTrustedBootstrapSrcdoc,
   loadLocalRuntimeBundle,
+  type RuntimeAuditReport,
 } from "@/lib/runtime/sandbox";
+
+export type { RuntimeAuditReport };
 
 const DELETED_SENTINEL = Symbol("ATOMS_OVERLAY_DELETED");
 
@@ -37,6 +40,7 @@ export interface PreviewHostProps {
   hidden?: boolean;
   selectMode?: boolean;
   onElementSelected?: (el: SelectedElementInfo) => void;
+  onAudit?: (report: RuntimeAuditReport) => void;
   onReady?: (info: { candidateRevision: number; candidateHash: string }) => void;
   onError?: (err: RuntimeErrorPayload) => void;
   onShareRevoked?: () => void;
@@ -61,6 +65,7 @@ export function PreviewHost({
   hidden = false,
   selectMode = false,
   onElementSelected,
+  onAudit,
   onReady,
   onError,
   onShareRevoked,
@@ -79,11 +84,13 @@ export function PreviewHost({
   const onErrorRef = useRef(onError);
   const onShareRevokedRef = useRef(onShareRevoked);
   const onElementSelectedRef = useRef(onElementSelected);
+  const onAuditRef = useRef(onAudit);
   const selectModeRef = useRef(selectMode);
   onReadyRef.current = onReady;
   onErrorRef.current = onError;
   onShareRevokedRef.current = onShareRevoked;
   onElementSelectedRef.current = onElementSelected;
+  onAuditRef.current = onAudit;
   selectModeRef.current = selectMode;
 
   useEffect(() => {
@@ -261,6 +268,14 @@ export function PreviewHost({
           const el = pmsg.element as SelectedElementInfo | undefined;
           if (el && el.tagName) {
             onElementSelectedRef.current?.(el);
+          }
+          return;
+        }
+
+        if (pmsg.type === "RUNTIME_AUDIT" && pmsg.instanceId === instanceId) {
+          const audit = pmsg.audit as RuntimeAuditReport | undefined;
+          if (audit && typeof audit.score === "number") {
+            onAuditRef.current?.(audit);
           }
           return;
         }

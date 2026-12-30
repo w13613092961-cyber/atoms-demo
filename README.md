@@ -104,7 +104,7 @@ pnpm dev
 
 ### 已完成能力
 - **P0 核心闭环**：免注册 `HttpOnly` 匿名空间、首页推荐 Prompt、确定性多智能体工作流、POST SSE 真实进度、零外域 CDN 安全沙箱、`MessageChannel` 11 步握手 + 预检 Overlay、`window.atomsDB` 真实业务数据持久化、多轮迭代数据兼容、租约回收 + 幂等原子提交、项目管理 CRUD、共享原子限流。
-- **P1/P2 高光延展**：**Database 实时数据面板**、**Visual Select & Edit 点选元素微调**、**Team / Engineer 模式 + `@Emma/@Bob/@Alex` 协作**、**Race Mode 双方案并行 PK**、3 个零等待精选 Showcase + 一键 Fork、固定版本公开分享 `/share/[slug]`（含 **Publish → Update** 一键更新线上版 + 全链路 `410` 撤销）、受控 1 次 Auto-Fix、只读源码查看/复制/ZIP 导出、历史版本安全回滚、桌面/移动端预览切换。
+- **P1/P2 高光延展**：**沙箱运行时自动体检 + 一键交由 Alex 修复**（首屏耗时、白屏检测、交互控件密度、`atomsDB` 持久化检测、桌面/移动端横向溢出自动复检与控制台报错监控）、**一键导出双击即跑离线单文件 HTML**（内置 React 运行时与 `localStorage` 版 `atomsDB` 兼容垫片）、**Database 实时数据面板**、**Visual Select & Edit 点选元素微调**、**Team / Engineer 模式 + `@Emma/@Bob/@Alex` 协作**、**Race Mode 双方案并行 PK**、3 个零等待精选 Showcase + 一键 Fork、固定版本公开分享 `/share/[slug]`（含 **Publish → Update** 一键更新线上版 + 全链路 `410` 撤销）、受控 1 次 Auto-Fix、只读源码查看/复制/ZIP 导出、历史版本安全回滚、桌面/移动端预览切换。
 
 ### 后续演进优先级（若继续投入 2–4 周）
 1. **P0 — 多文件虚拟构建（`esbuild-wasm`）与 Search/Replace 精准补丁**：支持复杂多模块应用并进一步降低大项目迭代耗时。
